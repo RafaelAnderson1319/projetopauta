@@ -27,7 +27,17 @@ if(path==='ig/token'){
 if(!env.PAUTA_TOKEN_KEY&&!env.INSTAGRAM_APP_SECRET)return igJson({error:'Configure a chave de proteção no servidor.'},503);
 const body=await req.json(),token=String(body.token||'').trim(),expires=Date.parse(body.expiry+'T23:59:59Z');
 if(!token||token.length>8192||!Number.isFinite(expires)||expires<=Date.now())return igJson({error:'Informe um token válido e a data de expiração indicada pela Meta.'},400);
-let identity;try{identity=await meta(graph(env,'me'),{fields:'user_id,username'},authHeader(token));const account=String(identity.user_id||identity.id);if(!/^\d+$/.test(account)||!identity.username)throw Error();await meta(graph(env,account+'/insights'),{metric:'reach',period:'day'},authHeader(token))}catch{return igJson({error:'A Meta não validou o token ou o acesso aos insights. Confira a validade e as permissões do Instagram Login.'},400)}
+let identity;
+try{
+ const result=await meta(graph(env,'me'),{fields:'user_id,username'},authHeader(token));
+ identity=Array.isArray(result.data)?result.data[0]:result;
+ if(!identity||!/^\d+$/.test(String(identity.user_id||identity.id))||!identity.username)return igJson({error:'A Meta retornou uma identificação de conta em formato inesperado.'},400);
+}catch(e){return igJson({error:'Falha ao identificar a conta. '+(e.code===190?'A Meta recusou o token. Gere um novo token para esta conta.':e.code===200||e.code===10?'Falta permissão para consultar o perfil.':e.limited?'Limite de consultas atingido. Aguarde e tente novamente.':'Verifique se foi copiado o token completo da conta Instagram.')+(Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
+try{
+ const until=Math.floor(Date.now()/1000),since=until-86400;
+ await meta(graph(env,String(identity.user_id||identity.id)+'/insights'),{metric:'reach',period:'day',metric_type:'total_value',since,until},authHeader(token));
+}catch(e){return igJson({error:'Conta @'+identity.username+' identificada, mas a consulta de métricas falhou. '+(e.code===200||e.code===10?'Habilite a permissão de insights no aplicativo Meta e gere o token novamente.':e.code===190?'O token foi recusado pela Meta.':e.limited?'Aguarde o limite de consultas liberar.':'A Meta recusou a consulta de alcance.')+(Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
+
 const ig=String(identity.user_id||identity.id),current=await sql(db,'SELECT ig,lease FROM ig_connections WHERE owner=? AND p=?',owner,p).first();
 if(current&&(current.ig!==ig||current.lease>Date.now()))return igJson({error:'Aguarde a sincronização ou desconecte a conta anterior antes de trocar.'},409);
 if(!body.confirm||body.expected!==ig)return igJson({preview:true,username:identity.username,id:ig});
