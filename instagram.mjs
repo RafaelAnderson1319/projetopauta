@@ -4,7 +4,7 @@ const igJson=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'n
 const dayMs=86400000;
 const iso=t=>new Date(t).toISOString().slice(0,10);
 const cfg=e=>Boolean(e.INSTAGRAM_APP_ID&&e.INSTAGRAM_APP_SECRET);
-const graph=(env,path)=>'https://graph.instagram.com/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
+const graph=(env,path)=>'https://graph.facebook.com/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
 const scopes='instagram_business_basic,instagram_business_manage_insights';
 const defs=[
 'CREATE TABLE IF NOT EXISTS ig_connections(owner TEXT,p TEXT,ig TEXT,secret TEXT,expires INTEGER,status TEXT,until_ts INTEGER DEFAULT 0,lease INTEGER DEFAULT 0,identity TEXT,day TEXT,cursor TEXT,PRIMARY KEY(owner,p),UNIQUE(owner,ig))',
