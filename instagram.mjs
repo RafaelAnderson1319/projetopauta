@@ -15,7 +15,28 @@ async function initIg(db){for(const sql of defs)await db.prepare(sql).run()}
 const sql=(db,q,...a)=>db.prepare(q).bind(...a);
 const rows=async(db,q,...a)=>(await sql(db,q,...a).all()).results;
 async function secret(env,value,decode=false){if(!env.PAUTA_TOKEN_KEY&&!env.INSTAGRAM_APP_SECRET)throw Error('Configure a chave do servidor.');const key=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',igEnc.encode('pauta/ig/'+(env.PAUTA_TOKEN_KEY||env.INSTAGRAM_APP_SECRET))),{name:'AES-GCM'},false,['encrypt','decrypt']);const bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));const b64=x=>btoa(String.fromCharCode(...new Uint8Array(x)));if(decode){let [iv,msg]=value.split('.');return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(iv)},key,bytes(msg)))}const iv=crypto.getRandomValues(new Uint8Array(12));return b64(iv)+'.'+b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,igEnc.encode(value)))}
-async function meta(url,params={},options={}){const u=new URL(url);for(const [k,v] of Object.entries(params))if(v!=null)u.searchParams.set(k,v);const res=await fetch(u,{...options,redirect:'error',signal:AbortSignal.timeout(18000)}),v=await res.json().catch(()=>({}));if(!res.ok||v.error){const code=v.error?.code;let err=new Error(code===190?'Autorização expirada. Reconecte a conta.':res.status===429||[4,17,32,613,80002].includes(code)?'Limite da Meta atingido. Nova tentativa após o intervalo indicado.':code===200?'Permissão insuficiente. Confira as permissões da conta.':'A Meta não disponibilizou o dado solicitado.');err.code=code;err.limited=res.status===429||[4,17,32,613,80002].includes(code);err.delay=Math.max(900,Number(res.headers.get('Retry-After'))||0)*1000;throw err}return v}
+async function meta(url,params={},options={}){
+ const u=new URL(url);
+ for(const [k,v] of Object.entries(params))if(v!=null)u.searchParams.set(k,v);
+ const headers=new Headers(options.headers);
+ const bearer=headers.get('Authorization');
+ if(bearer?.startsWith('Bearer ')){u.searchParams.set('access_token',bearer.slice(7));headers.delete('Authorization')}
+ let res;
+ try{res=await fetch(u,{...options,headers,redirect:'error',signal:AbortSignal.timeout(18000)})}
+ catch(e){const err=new Error('Falha de comunicação entre o servidor e a Meta.');err.diagnostic=e.name==='TimeoutError'?'tempo limite':'falha de rede ou redirecionamento';console.error('instagram_transport',{kind:err.diagnostic,host:u.hostname});throw err}
+ const raw=await res.text();let v;
+ try{v=JSON.parse(raw)}catch{const err=new Error('A Meta retornou uma resposta inesperada.');err.diagnostic='HTTP '+res.status+'; resposta sem JSON';console.error('instagram_protocol',{status:res.status,host:u.hostname});throw err}
+ if(!res.ok||v.error||v.error_type){
+ const failure=v.error||v,code=Number(failure.code||failure.error_code)||null;
+ const err=new Error(code===190?'Autorização recusada pela Meta.':code===200||code===10?'Permissão insuficiente para consultar a conta.':'A Meta não disponibilizou o dado solicitado.');
+ err.code=code;err.limited=res.status===429||[4,17,32,613,80002].includes(code);
+ err.delay=Math.max(900,Number(res.headers.get('Retry-After'))||0)*1000;
+ err.diagnostic='HTTP '+res.status+(code?'; código '+code:'')+(Number.isInteger(failure.error_subcode)?'; subcódigo '+failure.error_subcode:'');
+ console.error('instagram_api',{status:res.status,code,subcode:failure.error_subcode||null,host:u.hostname});
+ throw err;
+ }
+ return v;
+}
 const authHeader=t=>({headers:{Authorization:'Bearer '+t}});
 async function optional(fn){try{return await fn()}catch(e){if([100,10,3006].includes(e.code))return null;throw e}}
 function igURL(req){return new URL('/api/ig/callback',req.url).href}
@@ -32,11 +53,11 @@ try{
  const result=await meta(graph(env,'me'),{fields:'user_id,username'},authHeader(token));
  identity=Array.isArray(result.data)?result.data[0]:result;
  if(!identity||!/^\d+$/.test(String(identity.user_id||identity.id))||!identity.username)return igJson({error:'A Meta retornou uma identificação de conta em formato inesperado.'},400);
-}catch(e){return igJson({error:'Falha ao identificar a conta. '+(e.code===190?'A Meta recusou o token. Gere um novo token para esta conta.':e.code===200||e.code===10?'Falta permissão para consultar o perfil.':e.limited?'Limite de consultas atingido. Aguarde e tente novamente.':'Verifique se foi copiado o token completo da conta Instagram.')+(Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
+}catch(e){return igJson({error:'Falha ao identificar a conta. '+(e.code===190?'A Meta recusou o token. Gere um novo token para esta conta.':e.code===200||e.code===10?'Falta permissão para consultar o perfil.':e.limited?'Limite de consultas atingido. Aguarde e tente novamente.':'Não foi possível concluir a chamada à Meta.')+(e.diagnostic?' Detalhe: '+e.diagnostic+'.':Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
 try{
  const until=Math.floor(Date.now()/1000),since=until-86400;
  await meta(graph(env,String(identity.user_id||identity.id)+'/insights'),{metric:'reach',period:'day',metric_type:'total_value',since,until},authHeader(token));
-}catch(e){return igJson({error:'Conta @'+identity.username+' identificada, mas a consulta de métricas falhou. '+(e.code===200||e.code===10?'Habilite a permissão de insights no aplicativo Meta e gere o token novamente.':e.code===190?'O token foi recusado pela Meta.':e.limited?'Aguarde o limite de consultas liberar.':'A Meta recusou a consulta de alcance.')+(Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
+}catch(e){return igJson({error:'Conta @'+identity.username+' identificada, mas a consulta de métricas falhou. '+(e.code===200||e.code===10?'Habilite a permissão de insights no aplicativo Meta e gere o token novamente.':e.code===190?'O token foi recusado pela Meta.':e.limited?'Aguarde o limite de consultas liberar.':'A Meta recusou a consulta de alcance.')+(e.diagnostic?' Detalhe: '+e.diagnostic+'.':Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
 
 const ig=String(identity.user_id||identity.id),current=await sql(db,'SELECT ig,lease FROM ig_connections WHERE owner=? AND p=?',owner,p).first();
 if(current&&(current.ig!==ig||current.lease>Date.now()))return igJson({error:'Aguarde a sincronização ou desconecte a conta anterior antes de trocar.'},409);
