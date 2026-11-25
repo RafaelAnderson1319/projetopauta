@@ -22,7 +22,7 @@ async function meta(url,params={},options={}){
  const bearer=headers.get('Authorization');
  if(bearer?.startsWith('Bearer ')){u.searchParams.set('access_token',bearer.slice(7));headers.delete('Authorization')}
  let res;
- try{res=await fetch(u,{...options,headers,redirect:'error',signal:AbortSignal.timeout(18000)})}
+ try{res=await fetch(u,{...options,headers,redirect:'follow',signal:AbortSignal.timeout(18000)})}
  catch(e){const err=new Error('Falha de comunicação entre o servidor e a Meta.');err.diagnostic=e.name==='TimeoutError'?'tempo limite':'falha de rede ou redirecionamento';console.error('instagram_transport',{kind:err.diagnostic,host:u.hostname});throw err}
  const raw=await res.text();let v;
  try{v=JSON.parse(raw)}catch{const err=new Error('A Meta retornou uma resposta inesperada.');err.diagnostic='HTTP '+res.status+'; resposta sem JSON';console.error('instagram_protocol',{status:res.status,host:u.hostname});throw err}
