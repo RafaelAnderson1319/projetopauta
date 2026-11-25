@@ -1,5 +1,6 @@
 import {readdir,readFile,writeFile,mkdir} from 'node:fs/promises';
-const files=['index.html','app.js','style.css',...(await readdir('dist/assets')).map(n=>'assets/'+n)],assets={};
+const files=['index.html','app.js','insights.js','style.css',...(await readdir('dist/assets')).map(n=>'assets/'+n)],assets={};
 for(const f of files)assets['/'+f]=[(await readFile('dist/'+f)).toString('base64'),f.endsWith('.ttf')?'font/ttf':f.endsWith('.svg')?'image/svg+xml':f.endsWith('.png')?'image/png':f.endsWith('.txt')?'text/plain':f.endsWith('.jpg')?'image/jpeg':f.endsWith('.css')?'text/css':f.endsWith('.js')?'text/javascript':'text/html; charset=utf-8'];
 await mkdir('dist/server',{recursive:true});
-await writeFile('dist/server/index.js',(await readFile('api.mjs','utf8'))+'\nconst assets='+JSON.stringify(assets)+';\nexport default {async fetch(req,env){let p=new URL(req.url).pathname;if(p.startsWith("/api/"))return api(req,env);let f=assets[p==="/"?"/index.html":p];return f?new Response(Uint8Array.from(atob(f[0]),c=>c.charCodeAt(0)),{headers:{"Content-Type":f[1]}}):new Response("Não encontrado",{status:404})}};');
+const modules=await Promise.all(['instagram.mjs','api.mjs','public-pages.mjs','router.mjs'].map(async f=>(await readFile(f,'utf8')).replace(/^import .*?;$/gm,'')));
+await writeFile('dist/server/index.js',modules.join('\n')+'\nconst assets='+JSON.stringify(assets)+';\nexport default {scheduled(event,env,ctx){ctx.waitUntil(scheduledIg(env))},async fetch(req,env){return route(req,env,p=>{let f=assets[p];return f?new Response(Uint8Array.from(atob(f[0]),c=>c.charCodeAt(0)),{headers:{"Content-Type":f[1],"Cache-Control":"private,no-store"}}):new Response(null,{status:404})})}};');
