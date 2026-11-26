@@ -4,7 +4,7 @@ const igJson=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'n
 const dayMs=86400000;
 const iso=t=>new Date(t).toISOString().slice(0,10);
 const cfg=e=>Boolean(e.INSTAGRAM_APP_ID&&e.INSTAGRAM_APP_SECRET);
-const graph=(env,path)=>'https://graph.facebook.com/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
+const graph=(env,path)=>'https://graph.instagram.com/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
 const scopes='instagram_business_basic,instagram_business_manage_insights';
 const defs=[
 'CREATE TABLE IF NOT EXISTS ig_connections(owner TEXT,p TEXT,ig TEXT,secret TEXT,expires INTEGER,status TEXT,until_ts INTEGER DEFAULT 0,lease INTEGER DEFAULT 0,identity TEXT,day TEXT,cursor TEXT,PRIMARY KEY(owner,p),UNIQUE(owner,ig))',
@@ -40,11 +40,58 @@ async function meta(url,params={},options={}){
 const authHeader=t=>({headers:{Authorization:'Bearer '+t}});
 async function optional(fn){try{return await fn()}catch(e){if([100,10,3006].includes(e.code))return null;throw e}}
 function igURL(req){return new URL('/api/ig/callback',req.url).href}
+async function exchangeInstagramCode(req,env,code){
+ const form=new URLSearchParams({
+  client_id:env.INSTAGRAM_APP_ID,
+  client_secret:env.INSTAGRAM_APP_SECRET,
+  grant_type:'authorization_code',
+  redirect_uri:igURL(req),
+  code
+ });
+ const short=await meta('https://api.instagram.com/oauth/access_token',{},{
+  method:'POST',
+  headers:{'Content-Type':'application/x-www-form-urlencoded'},
+  body:form
+ });
+ const long=await meta('https://graph.instagram.com/access_token',{
+  grant_type:'ig_exchange_token',
+  client_secret:env.INSTAGRAM_APP_SECRET,
+  access_token:short.access_token
+ });
+ return {
+  access_token:long.access_token||short.access_token,
+  expires_in:long.expires_in||short.expires_in||5184000,
+  user_id:String(short.user_id||'')
+ };
+}
 export async function igRoute(req,env,a,path){const db=env.DB;await initIg(db);const url=new URL(req.url),owner=a.id,profiles=JSON.parse(a.state||'{}').profiles||[],p=url.searchParams.get('p'),valid=profiles.some(x=>x.id===p);
 if(path==='ig/data'&&req.method==='GET'){const con=await rows(db,'SELECT p,ig,expires,status,identity,until_ts FROM ig_connections WHERE owner=?',owner),data=await rows(db,'SELECT p,kind,k,value FROM ig_records WHERE owner=? ORDER BY k',owner),logs=await rows(db,'SELECT p,ts,msg FROM ig_logs WHERE owner=? ORDER BY ts DESC LIMIT 60',owner);return igJson({configured:cfg(env),connections:con.map(x=>({...x,identity:JSON.parse(x.identity||'{}')})),data:data.map(x=>({...x,value:JSON.parse(x.value)})),logs})}
-if(path==='ig/callback'&&req.method==='GET'){const nonce=url.searchParams.get('state')||'',record=await sql(db,'DELETE FROM ig_oauth WHERE nonce=? AND owner=? AND expiry>? RETURNING p',await igHash(nonce),owner,Date.now()).first();let reason='A sessão de autorização expirou ou foi cancelada.';let stage='troca do código';let ok=false;if(record&&profiles.some(x=>x.id===record.p)&&url.searchParams.get('code')&&cfg(env)){try{const short=await meta('https://graph.facebook.com/v27.0/oauth/access_token',{client_id:env.INSTAGRAM_APP_ID,client_secret:env.INSTAGRAM_APP_SECRET,redirect_uri:igURL(req),code:url.searchParams.get('code')});let token={access_token:short.access_token,expires_in:short.expires_in||5184000};stage='identificação do perfil';const pages=await meta('https://graph.facebook.com/v27.0/me/accounts',{fields:'instagram_business_account{id,username}',limit:100},authHeader(token.access_token));const expected=profiles.find(x=>x.id===record.p);const handle=String(expected?.handle||expected?.username||'').replace(/^@/,'').toLowerCase();let accounts=(pages.data||[]).map(x=>x.instagram_business_account).filter(Boolean);
-if(!accounts.length){const info=await meta(graph(env,'debug_token'),{input_token:token.access_token},authHeader(env.INSTAGRAM_APP_ID+'|'+env.INSTAGRAM_APP_SECRET));const ids=new Set((info.data?.granular_scopes||[]).filter(s=>['instagram_basic','instagram_business_basic'].includes(s.scope)).flatMap(s=>s.target_ids||[]));for(const id of ids){const account=await optional(()=>meta(graph(env,id),{fields:'id,username'},authHeader(token.access_token)));if(account?.username)accounts.push(account)}}
-const user=accounts.find(x=>x.username?.toLowerCase()===handle)||(!handle&&accounts.length===1?accounts[0]:null);reason=accounts.length?'O @ autorizado difere do perfil editorial selecionado.':'A Meta não disponibilizou nenhum perfil profissional. Confira os ativos e permissões selecionados no login do Pauta.';const ig=String(user?.id||'');if(!ig)throw Error('Conta Instagram não encontrada');stage='gravação do vínculo';const result=await sql(db,"INSERT INTO ig_connections(owner,p,ig,secret,expires,status) VALUES(?,?,?,?,?,'Conectado') ON CONFLICT(owner,p) DO UPDATE SET secret=excluded.secret,expires=excluded.expires,status='Conectado',until_ts=0 WHERE ig_connections.ig=excluded.ig AND ig_connections.lease<?",owner,record.p,ig,await secret(env,token.access_token),Date.now()+token.expires_in*1000,Date.now()).run();ok=!!result.meta.changes;if(ok)await syncIg(env,owner,record.p,'full')}catch(e){if(e.diagnostic)reason='Falha na '+stage+' ('+e.diagnostic+').'}}if(!ok)return new Response('<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Conectar Instagram</title><main style="max-width:38rem;margin:10vh auto;padding:1rem;font:18px system-ui"><h1>Conectar Instagram</h1><p>'+reason+'</p><a href="/">Voltar ao Pauta</a></main>',{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}});return Response.redirect(url.origin+'/?instagram='+(ok?'conectado':'erro'),303)}
+if(path==='ig/callback'&&req.method==='GET'){
+ const nonce=url.searchParams.get('state')||'';
+ const record=await sql(db,'DELETE FROM ig_oauth WHERE nonce=? AND owner=? AND expiry>? RETURNING p',await igHash(nonce),owner,Date.now()).first();
+ let reason='A sessão de autorização expirou ou foi cancelada.';
+ let stage='troca do código';
+ let ok=false;
+ if(record&&profiles.some(x=>x.id===record.p)&&url.searchParams.get('code')&&cfg(env)){
+  try{
+   const token=await exchangeInstagramCode(req,env,url.searchParams.get('code'));
+   stage='identificação do perfil';
+   const user=await meta(graph(env,'me'),{fields:'id,username,account_type'},authHeader(token.access_token));
+   const expected=profiles.find(x=>x.id===record.p);
+   const handle=String(expected?.handle||expected?.username||'').replace(/^@/,'').toLowerCase();
+   reason=user.username?.toLowerCase()===handle?'A Meta não concluiu o vínculo.':'Você autorizou @'+(user.username||'desconhecido')+', mas selecionou @'+handle+' no Pauta.';
+   if(!user.id||!user.username||user.username.toLowerCase()!==handle)throw Error('Perfil autorizado diferente');
+   stage='gravação do vínculo';
+   const result=await sql(db,"INSERT INTO ig_connections(owner,p,ig,secret,expires,status,identity) VALUES(?,?,?,?,?,'Conectado',?) ON CONFLICT(owner,p) DO UPDATE SET ig=excluded.ig,secret=excluded.secret,expires=excluded.expires,status='Conectado',identity=excluded.identity,until_ts=0 WHERE ig_connections.lease<?",owner,record.p,String(user.id),await secret(env,token.access_token),Date.now()+token.expires_in*1000,JSON.stringify(user),Date.now()).run();
+   ok=!!result.meta.changes;
+   if(ok)await syncIg(env,owner,record.p,'full');
+  }catch(e){
+   if(e.diagnostic)reason='Falha na '+stage+' ('+e.diagnostic+').';
+  }
+ }
+ if(!ok)return new Response('<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Conectar Instagram</title><main style="max-width:38rem;margin:10vh auto;padding:1rem;font:18px system-ui"><h1>Conectar Instagram</h1><p>'+reason+'</p><a href="/">Voltar ao Pauta</a></main>',{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}});
+ return Response.redirect(url.origin+'/?instagram=conectado',303);
+}
 if(!valid||req.method!=='POST')return igJson({error:'Perfil indisponível.'},404);
 if(path==='ig/token'){
 if(!env.PAUTA_TOKEN_KEY&&!env.INSTAGRAM_APP_SECRET)return igJson({error:'Configure a chave de proteção no servidor.'},503);
