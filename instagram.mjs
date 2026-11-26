@@ -64,10 +64,17 @@ async function exchangeFacebookCode(req,env,code){
 async function discoverFacebookInstagram(env,token){
  const accounts=new Map();
  const safe=async fn=>{try{return await fn()}catch{return null}};
- const add=value=>{
-  if(value?.id&&value?.username)accounts.set(String(value.id),value);
+ const add=(value,api='facebook')=>{
+  const id=value?.user_id||value?.id;
+  if(id&&value?.username)accounts.set(String(id),{...value,id:String(id),_api:api});
  };
  const get=(path,params={})=>meta(graph(env,path),params,authHeader(token));
+ const getInstagram=(path,params={})=>meta(graph(env,path,'instagram'),params,authHeader(token));
+ // O login unificado pode devolver um token de usuário do Instagram. Nesse
+ // fluxo a conta autorizada vive em graph.instagram.com e não exige Página.
+ const instagramMe=await safe(()=>getInstagram('me',{fields:'id,user_id,username'}));
+ if(Array.isArray(instagramMe?.data))for(const account of instagramMe.data)add(account,'instagram');
+ else add(instagramMe,'instagram');
  const pages=await safe(()=>get('me/accounts',{fields:'instagram_business_account{id,username}',limit:100}));
  for(const page of pages?.data||[])add(page.instagram_business_account);
  const debug=await safe(()=>meta(graph(env,'debug_token'),{
@@ -77,7 +84,10 @@ async function discoverFacebookInstagram(env,token){
  const targetIds=new Set((debug?.data?.granular_scopes||[]).flatMap(scope=>scope.target_ids||[]).map(String));
  if(debug?.data?.profile_id)targetIds.add(String(debug.data.profile_id));
  if(debug?.data?.user_id)targetIds.add(String(debug.data.user_id));
- for(const id of targetIds)add(await safe(()=>get(id,{fields:'id,username'})));
+ for(const id of targetIds){
+  add(await safe(()=>getInstagram(id,{fields:'id,user_id,username'})),'instagram');
+  add(await safe(()=>get(id,{fields:'id,username'})));
+ }
  const businesses=await safe(()=>get('me/businesses',{fields:'id',limit:100}));
  for(const business of businesses?.data||[]){
   for(const edge of ['instagram_business_accounts','owned_instagram_assets']){
@@ -117,7 +127,7 @@ if(path==='ig/callback'&&req.method==='GET'){
    const user=accounts.find(account=>account.username?.toLowerCase()===handle);
    reason=accounts.length?'Você autorizou '+accounts.map(account=>'@'+account.username).join(', ')+', mas selecionou @'+handle+' no Pauta.':'A Meta não concedeu acesso a um ativo do Instagram. Edite a autorização e selecione a conta @'+handle+'.';
    if(!user)throw Error('Perfil autorizado diferente');
-   const identity={...user,_api:'facebook'};
+   const identity={...user,_api:user._api||'facebook'};
    stage='gravação do vínculo';
    const result=await sql(db,"INSERT INTO ig_connections(owner,p,ig,secret,expires,status,identity) VALUES(?,?,?,?,?,'Conectado',?) ON CONFLICT(owner,p) DO UPDATE SET ig=excluded.ig,secret=excluded.secret,expires=excluded.expires,status='Conectado',identity=excluded.identity,until_ts=0 WHERE ig_connections.lease<?",owner,record.p,String(user.id),await secret(env,token.access_token),Date.now()+token.expires_in*1000,JSON.stringify(identity),Date.now()).run();
    ok=!!result.meta.changes;
