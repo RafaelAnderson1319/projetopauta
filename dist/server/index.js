@@ -76,6 +76,7 @@ async function discoverFacebookInstagram(env,token){
  }));
  const targetIds=new Set((debug?.data?.granular_scopes||[]).flatMap(scope=>scope.target_ids||[]).map(String));
  if(debug?.data?.profile_id)targetIds.add(String(debug.data.profile_id));
+ if(debug?.data?.user_id)targetIds.add(String(debug.data.user_id));
  for(const id of targetIds)add(await safe(()=>get(id,{fields:'id,username'})));
  const businesses=await safe(()=>get('me/businesses',{fields:'id',limit:100}));
  for(const business of businesses?.data||[]){
@@ -112,7 +113,7 @@ if(path==='ig/callback'&&req.method==='GET'){
    stage='identificação do perfil';
    const accounts=await discoverFacebookInstagram(env,token.access_token);
    const expected=profiles.find(x=>x.id===record.p);
-   const handle=String(expected?.handle||expected?.username||'').replace(/^@/,'').toLowerCase();
+   const handle=String(expected?.user||expected?.handle||expected?.username||'').replace(/^@/,'').toLowerCase();
    const user=accounts.find(account=>account.username?.toLowerCase()===handle);
    reason=accounts.length?'Você autorizou '+accounts.map(account=>'@'+account.username).join(', ')+', mas selecionou @'+handle+' no Pauta.':'A Meta não concedeu acesso a um ativo do Instagram. Edite a autorização e selecione a conta @'+handle+'.';
    if(!user)throw Error('Perfil autorizado diferente');
