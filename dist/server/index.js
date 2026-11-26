@@ -75,6 +75,10 @@ async function discoverFacebookInstagram(env,token){
  const instagramMe=await safe(()=>getInstagram('me',{fields:'id,user_id,username'}));
  if(Array.isArray(instagramMe?.data))for(const account of instagramMe.data)add(account,'instagram');
  else add(instagramMe,'instagram');
+ // O Unified Login novo entrega um token de usuário do sistema e publica os
+ // ativos escolhidos nesta aresta, sem exigir uma Página do Facebook.
+ const assigned=await safe(()=>get('me/assigned_instagram_accounts',{fields:'id,ig_id,username',limit:100}));
+ for(const account of assigned?.data||[])add(account);
  const pages=await safe(()=>get('me/accounts',{fields:'instagram_business_account{id,username}',limit:100}));
  for(const page of pages?.data||[])add(page.instagram_business_account);
  const debug=await safe(()=>meta(graph(env,'debug_token'),{
