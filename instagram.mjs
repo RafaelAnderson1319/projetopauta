@@ -4,7 +4,7 @@ const igJson=(x,status=200)=>Response.json(x,{status,headers:{'Cache-Control':'n
 const dayMs=86400000;
 const iso=t=>new Date(t).toISOString().slice(0,10);
 const cfg=e=>Boolean(e.INSTAGRAM_APP_ID&&e.INSTAGRAM_APP_SECRET);
-const graph=(env,path)=>'https://graph.instagram.com/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
+const graph=(env,path,api='facebook')=>'https://graph.'+(api==='instagram'?'instagram.com':'facebook.com')+'/'+(env.INSTAGRAM_GRAPH_VERSION||'v27.0')+'/'+path;
 const scopes='instagram_business_basic,instagram_business_manage_insights';
 const defs=[
 'CREATE TABLE IF NOT EXISTS ig_connections(owner TEXT,p TEXT,ig TEXT,secret TEXT,expires INTEGER,status TEXT,until_ts INTEGER DEFAULT 0,lease INTEGER DEFAULT 0,identity TEXT,day TEXT,cursor TEXT,PRIMARY KEY(owner,p),UNIQUE(owner,ig))',
@@ -40,29 +40,63 @@ async function meta(url,params={},options={}){
 const authHeader=t=>({headers:{Authorization:'Bearer '+t}});
 async function optional(fn){try{return await fn()}catch(e){if([100,10,3006].includes(e.code))return null;throw e}}
 function igURL(req){return new URL('/api/ig/callback',req.url).href}
-async function exchangeInstagramCode(req,env,code){
- const form=new URLSearchParams({
+async function exchangeFacebookCode(req,env,code){
+ const short=await meta('https://graph.facebook.com/v27.0/oauth/access_token',{
   client_id:env.INSTAGRAM_APP_ID,
   client_secret:env.INSTAGRAM_APP_SECRET,
-  grant_type:'authorization_code',
   redirect_uri:igURL(req),
   code
  });
- const short=await meta('https://api.instagram.com/oauth/access_token',{},{
-  method:'POST',
-  headers:{'Content-Type':'application/x-www-form-urlencoded'},
-  body:form
- });
- const long=await meta('https://graph.instagram.com/access_token',{
-  grant_type:'ig_exchange_token',
-  client_secret:env.INSTAGRAM_APP_SECRET,
-  access_token:short.access_token
- });
+ let long=short;
+ try{
+  long=await meta('https://graph.facebook.com/v27.0/oauth/access_token',{
+   grant_type:'fb_exchange_token',
+   client_id:env.INSTAGRAM_APP_ID,
+   client_secret:env.INSTAGRAM_APP_SECRET,
+   fb_exchange_token:short.access_token
+  });
+ }catch{}
  return {
   access_token:long.access_token||short.access_token,
-  expires_in:long.expires_in||short.expires_in||5184000,
-  user_id:String(short.user_id||'')
+  expires_in:long.expires_in||short.expires_in||5184000
  };
+}
+async function discoverFacebookInstagram(env,token){
+ const accounts=new Map();
+ const safe=async fn=>{try{return await fn()}catch{return null}};
+ const add=value=>{
+  if(value?.id&&value?.username)accounts.set(String(value.id),value);
+ };
+ const get=(path,params={})=>meta(graph(env,path),params,authHeader(token));
+ const pages=await safe(()=>get('me/accounts',{fields:'instagram_business_account{id,username}',limit:100}));
+ for(const page of pages?.data||[])add(page.instagram_business_account);
+ const debug=await safe(()=>meta(graph(env,'debug_token'),{
+  input_token:token,
+  access_token:env.INSTAGRAM_APP_ID+'|'+env.INSTAGRAM_APP_SECRET
+ }));
+ const targetIds=new Set((debug?.data?.granular_scopes||[]).flatMap(scope=>scope.target_ids||[]).map(String));
+ if(debug?.data?.profile_id)targetIds.add(String(debug.data.profile_id));
+ for(const id of targetIds)add(await safe(()=>get(id,{fields:'id,username'})));
+ const businesses=await safe(()=>get('me/businesses',{fields:'id',limit:100}));
+ for(const business of businesses?.data||[]){
+  for(const edge of ['instagram_business_accounts','owned_instagram_assets']){
+   const result=await safe(()=>get(business.id+'/'+edge,{fields:'id,username',limit:100}));
+   for(const account of result?.data||[])add(account);
+  }
+ }
+ return [...accounts.values()];
+}
+async function refreshToken(env,token,api){
+ if(api==='instagram')return meta('https://graph.instagram.com/refresh_access_token',{
+  grant_type:'ig_refresh_token',
+  access_token:token
+ });
+ return meta('https://graph.facebook.com/v27.0/oauth/access_token',{
+  grant_type:'fb_exchange_token',
+  client_id:env.INSTAGRAM_APP_ID,
+  client_secret:env.INSTAGRAM_APP_SECRET,
+  fb_exchange_token:token
+ });
 }
 export async function igRoute(req,env,a,path){const db=env.DB;await initIg(db);const url=new URL(req.url),owner=a.id,profiles=JSON.parse(a.state||'{}').profiles||[],p=url.searchParams.get('p'),valid=profiles.some(x=>x.id===p);
 if(path==='ig/data'&&req.method==='GET'){const con=await rows(db,'SELECT p,ig,expires,status,identity,until_ts FROM ig_connections WHERE owner=?',owner),data=await rows(db,'SELECT p,kind,k,value FROM ig_records WHERE owner=? ORDER BY k',owner),logs=await rows(db,'SELECT p,ts,msg FROM ig_logs WHERE owner=? ORDER BY ts DESC LIMIT 60',owner);return igJson({configured:cfg(env),connections:con.map(x=>({...x,identity:JSON.parse(x.identity||'{}')})),data:data.map(x=>({...x,value:JSON.parse(x.value)})),logs})}
@@ -74,15 +108,17 @@ if(path==='ig/callback'&&req.method==='GET'){
  let ok=false;
  if(record&&profiles.some(x=>x.id===record.p)&&url.searchParams.get('code')&&cfg(env)){
   try{
-   const token=await exchangeInstagramCode(req,env,url.searchParams.get('code'));
+   const token=await exchangeFacebookCode(req,env,url.searchParams.get('code'));
    stage='identificação do perfil';
-   const user=await meta(graph(env,'me'),{fields:'id,username,account_type'},authHeader(token.access_token));
+   const accounts=await discoverFacebookInstagram(env,token.access_token);
    const expected=profiles.find(x=>x.id===record.p);
    const handle=String(expected?.handle||expected?.username||'').replace(/^@/,'').toLowerCase();
-   reason=user.username?.toLowerCase()===handle?'A Meta não concluiu o vínculo.':'Você autorizou @'+(user.username||'desconhecido')+', mas selecionou @'+handle+' no Pauta.';
-   if(!user.id||!user.username||user.username.toLowerCase()!==handle)throw Error('Perfil autorizado diferente');
+   const user=accounts.find(account=>account.username?.toLowerCase()===handle);
+   reason=accounts.length?'Você autorizou '+accounts.map(account=>'@'+account.username).join(', ')+', mas selecionou @'+handle+' no Pauta.':'A Meta não concedeu acesso a um ativo do Instagram. Edite a autorização e selecione a conta @'+handle+'.';
+   if(!user)throw Error('Perfil autorizado diferente');
+   const identity={...user,_api:'facebook'};
    stage='gravação do vínculo';
-   const result=await sql(db,"INSERT INTO ig_connections(owner,p,ig,secret,expires,status,identity) VALUES(?,?,?,?,?,'Conectado',?) ON CONFLICT(owner,p) DO UPDATE SET ig=excluded.ig,secret=excluded.secret,expires=excluded.expires,status='Conectado',identity=excluded.identity,until_ts=0 WHERE ig_connections.lease<?",owner,record.p,String(user.id),await secret(env,token.access_token),Date.now()+token.expires_in*1000,JSON.stringify(user),Date.now()).run();
+   const result=await sql(db,"INSERT INTO ig_connections(owner,p,ig,secret,expires,status,identity) VALUES(?,?,?,?,?,'Conectado',?) ON CONFLICT(owner,p) DO UPDATE SET ig=excluded.ig,secret=excluded.secret,expires=excluded.expires,status='Conectado',identity=excluded.identity,until_ts=0 WHERE ig_connections.lease<?",owner,record.p,String(user.id),await secret(env,token.access_token),Date.now()+token.expires_in*1000,JSON.stringify(identity),Date.now()).run();
    ok=!!result.meta.changes;
    if(ok)await syncIg(env,owner,record.p,'full');
   }catch(e){
@@ -99,13 +135,14 @@ const body=await req.json(),token=String(body.token||'').trim(),expires=Date.par
 if(!token||token.length>8192||!Number.isFinite(expires)||expires<=Date.now())return igJson({error:'Informe um token válido e a data de expiração indicada pela Meta.'},400);
 let identity;
 try{
- const result=await meta(graph(env,'me'),{fields:'id,username'},authHeader(token));
+ const result=await meta(graph(env,'me','instagram'),{fields:'id,username'},authHeader(token));
  identity=Array.isArray(result.data)?result.data[0]:result;
+ identity={...identity,_api:'instagram'};
  if(!identity||!/^\d+$/.test(String(identity.user_id||identity.id))||!identity.username)return igJson({error:'A Meta retornou uma identificação de conta em formato inesperado.'},400);
 }catch(e){return igJson({error:'Falha ao identificar a conta. '+(e.code===190?'A Meta recusou o token. Gere um novo token para esta conta.':e.code===200||e.code===10?'Falta permissão para consultar o perfil.':e.limited?'Limite de consultas atingido. Aguarde e tente novamente.':'Não foi possível concluir a chamada à Meta.')+(e.diagnostic?' Detalhe: '+e.diagnostic+'.':Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
 try{
  const until=Math.floor(Date.now()/1000),since=until-86400;
- await meta(graph(env,String(identity.user_id||identity.id)+'/insights'),{metric:'reach',period:'day',metric_type:'total_value',since,until},authHeader(token));
+ await meta(graph(env,String(identity.user_id||identity.id)+'/insights','instagram'),{metric:'reach',period:'day',metric_type:'total_value',since,until},authHeader(token));
 }catch(e){return igJson({error:'Conta @'+identity.username+' identificada, mas a consulta de métricas falhou. '+(e.code===200||e.code===10?'Habilite a permissão de insights no aplicativo Meta e gere o token novamente.':e.code===190?'O token foi recusado pela Meta.':e.limited?'Aguarde o limite de consultas liberar.':'A Meta recusou a consulta de alcance.')+(e.diagnostic?' Detalhe: '+e.diagnostic+'.':Number.isInteger(e.code)?' Código Meta '+e.code+'.':'')},400)}
 
 const ig=String(identity.user_id||identity.id),current=await sql(db,'SELECT ig,lease FROM ig_connections WHERE owner=? AND p=?',owner,p).first();
@@ -118,11 +155,11 @@ if(path==='ig/sync')return igJson(await syncIg(env,owner,p,'full'));
 if(path==='ig/remove'){const c=await sql(db,'UPDATE ig_connections SET lease=? WHERE owner=? AND p=? AND lease<? RETURNING *',Date.now()+120000,owner,p,Date.now()).first();if(!c)return igJson({error:'Conta indisponível ou sincronização em andamento.'},409);try{await meta(graph(env,c.ig+'/permissions'),{}, {...authHeader(await secret(env,c.secret,true)),method:'DELETE'})}catch(e){if(e.code!==190){await sql(db,'UPDATE ig_connections SET lease=0 WHERE owner=? AND p=?',owner,p).run();return igJson({error:'A Meta não confirmou a revogação. Remova o acesso em Apps e sites no Instagram e tente novamente.'},502)}}await db.batch(['ig_records','ig_logs','ig_oauth','ig_connections'].map(t=>sql(db,'DELETE FROM '+t+' WHERE owner=? AND p=?',owner,p)));return igJson({ok:true})}return igJson({error:'Rota inválida.'},404)}
 async function syncIg(env,owner,p,mode){let db=env.DB,t=Date.now(),c=await sql(db,'UPDATE ig_connections SET lease=? WHERE owner=? AND p=? AND lease<? AND until_ts<=? RETURNING *',t+360000,owner,p,t,t).first();if(!c)return {message:'Aguarde o intervalo entre sincronizações.'};let message='Atualização concluída.',status='Conectado',retry=t+60000,partial=false;
 const write=async(kind,k,v)=>sql(db,'INSERT INTO ig_records VALUES(?,?,?,?,?) ON CONFLICT(owner,p,kind,k) DO UPDATE SET value=excluded.value',owner,p,kind,k,JSON.stringify(v)).run();
-try{let token=await secret(env,c.secret,true);if(c.expires<t+10*dayMs){let v=await meta('https://graph.instagram.com/refresh_access_token',{grant_type:'ig_refresh_token',access_token:token});token=v.access_token;await sql(db,'UPDATE ig_connections SET secret=?,expires=? WHERE owner=? AND p=?',await secret(env,token),t+v.expires_in*1000,owner,p).run()}
-const get=(s,params)=>meta(graph(env,s),params,authHeader(token)),take=async(s,params)=>{let r=await optional(()=>get(s,params));if(!r?.data?.length)partial=true;return r?.data||[]};
+try{let token=await secret(env,c.secret,true);const savedIdentity=JSON.parse(c.identity||'{}'),api=savedIdentity._api||'facebook';if(c.expires<t+10*dayMs){let v=await refreshToken(env,token,api);token=v.access_token;await sql(db,'UPDATE ig_connections SET secret=?,expires=? WHERE owner=? AND p=?',await secret(env,token),t+(v.expires_in||5184000)*1000,owner,p).run()}
+const get=(s,params)=>meta(graph(env,s,api),params,authHeader(token)),take=async(s,params)=>{let r=await optional(()=>get(s,params));if(!r?.data?.length)partial=true;return r?.data||[]};
 const collect=async(edge,after,limit)=>{const media=await get(c.ig+'/'+edge,{fields:'id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count',limit,after});for(let m of media.data||[]){const story=edge==='stories',reel=m.media_product_type==='REELS';const fields=['reach','views','shares','total_interactions',...(story?[]:['saved']),...(reel?['ig_reels_avg_watch_time']:[])];let list=await take(m.id+'/insights',{metric:fields.join(',')});if(!list.length){for(const metric of fields)list.push(...await take(m.id+'/insights',{metric}))}let prior=await sql(db,"SELECT value FROM ig_records WHERE owner=? AND p=? AND kind='media' AND k=?",owner,p,m.id).first(),v={...JSON.parse(prior?.value||'{}'),...m,format:story?'Stories':reel?'Reels':m.media_type==='CAROUSEL_ALBUM'?'Carrossel':m.media_type==='VIDEO'?'Vídeo':'Foto',collected:t};for(let i of list){let n=i.values?.[0]?.value??i.total_value?.value;if(typeof n==='number')v[i.name]=n}await write('media',m.id,v)}return media.paging?.next?media.paging?.cursors?.after:null};
 let storyCursor=null;do{storyCursor=await collect('stories',storyCursor,20)}while(storyCursor);
-if(mode==='full'||c.day!==iso(t)){const identity=await get(c.ig,{fields:'id,username,biography,profile_picture_url,followers_count,follows_count,media_count'});await sql(db,'UPDATE ig_connections SET identity=? WHERE owner=? AND p=?',JSON.stringify(identity),owner,p).run();await write('followers',iso(t),{followers:identity.followers_count});let until=Math.floor(Date.parse(iso(t))/1000),params={period:'day',metric_type:'total_value',since:until-86400,until};let nums={};for(let n of ['reach','views','profile_views','profile_links_taps','accounts_engaged','likes','comments','saves','shares','follows_and_unfollows']){let list=await take(c.ig+'/insights',{...params,metric:n,...(n==='follows_and_unfollows'?{breakdown:'follow_type'}:{})});let v=list[0]?.total_value;if(typeof v?.value==='number')nums[n]=v.value;if(n==='follows_and_unfollows')for(let r of v?.breakdowns?.[0]?.results||[])nums[String(r.dimension_values?.[0]).toLowerCase()]=r.value}
+if(mode==='full'||c.day!==iso(t)){const identity={...(await get(c.ig,{fields:'id,username,biography,profile_picture_url,followers_count,follows_count,media_count'})),_api:api};await sql(db,'UPDATE ig_connections SET identity=? WHERE owner=? AND p=?',JSON.stringify(identity),owner,p).run();await write('followers',iso(t),{followers:identity.followers_count});let until=Math.floor(Date.parse(iso(t))/1000),params={period:'day',metric_type:'total_value',since:until-86400,until};let nums={};for(let n of ['reach','views','profile_views','profile_links_taps','accounts_engaged','likes','comments','saves','shares','follows_and_unfollows']){let list=await take(c.ig+'/insights',{...params,metric:n,...(n==='follows_and_unfollows'?{breakdown:'follow_type'}:{})});let v=list[0]?.total_value;if(typeof v?.value==='number')nums[n]=v.value;if(n==='follows_and_unfollows')for(let r of v?.breakdowns?.[0]?.results||[])nums[String(r.dimension_values?.[0]).toLowerCase()]=r.value}
 const dailyKey=iso(t-dayMs),priorDay=await sql(db,"SELECT value FROM ig_records WHERE owner=? AND p=? AND kind='daily' AND k=?",owner,p,dailyKey).first();await write('daily',dailyKey,{...JSON.parse(priorDay?.value||'{}'),...nums});
 if(identity.followers_count>=100)for(let dim of ['city','country','age','gender']){let list=await take(c.ig+'/insights',{metric:'follower_demographics',period:'lifetime',metric_type:'total_value',timeframe:'this_month',breakdown:dim});let values=list[0]?.total_value?.breakdowns?.[0]?.results;if(values)await write('audience',iso(t)+'-'+dim,{date:iso(t),values})}
 await sql(db,'UPDATE ig_connections SET day=? WHERE owner=? AND p=?',iso(t),owner,p).run()}
