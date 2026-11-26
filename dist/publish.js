@@ -2,8 +2,8 @@
 function installInstagramPublishButton(){
  const form=dlg.querySelector('form'),title=form?.elements?.title?.value,pid=form?.elements?.p?.value,date=form?.elements?.date?.value;
  if(!form||!title||form.querySelector('[data-publish-instagram]'))return;
- const post=state.posts.find(x=>x.title===title&&x.p===pid&&x.date===date),connected=post&&igState.connections.some(x=>x.p===post.p);
- if(!connected)return;
+ const post=state.posts.find(x=>x.title===title&&x.p===pid&&x.date===date)||state.posts.find(x=>x.title===title&&x.p===pid);
+ if(!post)return;
  const actions=form.querySelector('.actions');if(!actions)return;
  const button=document.createElement('button');button.type='button';button.className='btn primary';button.dataset.publishInstagram=post.id;button.textContent='Publicar no Instagram';actions.prepend(button);
 }
