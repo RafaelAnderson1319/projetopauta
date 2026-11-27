@@ -3,7 +3,9 @@ import { put, get } from "@vercel/blob";
 
 function postgresSql(source) {
   let index = 0;
-  return source.replace(/\?/g, () => `$${++index}`);
+  return source
+    .replace(/\b(expires|until_ts|lease|expiry|ts|created|updated)\s+INTEGER\b/g, "$1 BIGINT")
+    .replace(/\?/g, () => `$${++index}`);
 }
 
 function statement(client, source, values = []) {
