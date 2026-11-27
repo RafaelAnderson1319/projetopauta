@@ -204,7 +204,7 @@ if(identity.followers_count>=100)for(let dim of ['city','country','age','gender'
 await sql(db,'UPDATE ig_connections SET day=? WHERE owner=? AND p=?',iso(t),owner,p).run()}
 let after=c.cursor||undefined;let cursor=await collect('media',after,8);await sql(db,'UPDATE ig_connections SET cursor=? WHERE owner=? AND p=?',cursor||null,owner,p).run();if(partial)message='Atualizado com dados parciais. A Meta não retornou algumas métricas.';
 }catch(e){status=e.code===190?'Token expirado':'Erro';message=e.message?.startsWith('A Meta')||e.code||e.limited?e.message:'Falha na sincronização. Tente novamente.';retry=t+(e.code===190?dayMs:e.delay||900000)}
-await sql(db,'INSERT OR REPLACE INTO ig_logs VALUES(?,?,?,?)',owner,p,t,message).run();await sql(db,'UPDATE ig_connections SET status=?,until_ts=?,lease=0 WHERE owner=? AND p=?',status,retry,owner,p).run();return {message,status}}
+await sql(db,'INSERT INTO ig_logs VALUES(?,?,?,?) ON CONFLICT(owner,p,ts) DO UPDATE SET msg=excluded.msg',owner,p,t,message).run();await sql(db,'UPDATE ig_connections SET status=?,until_ts=?,lease=0 WHERE owner=? AND p=?',status,retry,owner,p).run();return {message,status}}
 export async function scheduledIg(env){await initIg(env.DB);const due=await rows(env.DB,'SELECT c.owner,c.p FROM ig_connections c JOIN accounts a ON a.id=c.owner WHERE c.until_ts<=? AND c.lease<? AND EXISTS(SELECT 1 FROM json_each(a.state,\'$.profiles\') i WHERE json_extract(i.value,\'$.id\')=c.p) ORDER BY c.until_ts LIMIT 3',Date.now(),Date.now());let out=[];for(let c of due)out.push((await syncIg(env,c.owner,c.p,'tick')).status);return {processed:out.length,results:out}}
 
 
