@@ -49,7 +49,10 @@ const modules = await Promise.all(
 );
 await writeFile(
   "dist/server/index.js",
-  modules.join("\n") +
+  modules.join("\n").replace(
+    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>',
+    '<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" type="image/png" href="/assets/favicon.png"><title>',
+  ) +
     "\nconst assets=" +
     JSON.stringify(assets) +
     ';\nexport default {scheduled(event,env,ctx){ctx.waitUntil(scheduledIg(env))},async fetch(req,env){return route(req,env,p=>{let f=assets[p];return f?new Response(Uint8Array.from(atob(f[0]),c=>c.charCodeAt(0)),{headers:{"Content-Type":f[1],"Cache-Control":"private,no-store"}}):new Response(null,{status:404})})}};',
