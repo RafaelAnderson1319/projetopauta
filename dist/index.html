@@ -1,1 +1,83 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#172830"><title>Pauta · Gestão editorial</title><link rel="stylesheet" href="style.css"><link rel="icon" href="/assets/icone-arredondado-32.png"><link rel="apple-touch-icon" href="/assets/icone-arredondado-180.png"></head><body><aside><div class="brand"><img class="positive" src="assets/logo-horizontal-positivo.svg" alt="Pauta"><img class="negative" src="assets/logo-horizontal-negativo.svg" alt="Pauta"></div><small>WORKSPACE</small><nav id="nav"></nav><small>MEUS PERFIS</small><div id="sideprofiles"></div><div class="sidebottom"><button data-act="theme">◐　Alternar tema</button><button data-act="account" id="account"></button></div></aside><div class="shell"><header><button class="profileSelect" data-act="profilesel" id="scope"></button><span class="spacer"></span><button class="searchbtn" data-act="search"></button><button class="iconbtn" data-act="alerts" aria-label="Notificações" id="bell"></button><button class="usericon" data-act="account" aria-label="Conta"></button></header><main id="main"></main><footer class="legal"><a href="/privacidade">Política de Privacidade</a> · <a href="/exclusao-de-dados">Exclusão de dados</a></footer></div><nav class="bottom" id="bottom"></nav><dialog id="dlg"></dialog><div id="toast" role="status"></div><script src="insights.js"></script><script src="app.js"></script></body></html>
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#172830" />
+    <title>Pauta · Gestão editorial</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="confirm.css" />
+    <link rel="icon" href="/assets/icone-arredondado-32.png" />
+    <link rel="apple-touch-icon" href="/assets/icone-arredondado-180.png" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <img
+          class="positive"
+          src="assets/logo-horizontal-positivo.svg"
+          alt="Pauta"
+        /><img
+          class="negative"
+          src="assets/logo-horizontal-negativo.svg"
+          alt="Pauta"
+        />
+      </div>
+      <small>WORKSPACE</small>
+      <nav id="nav"></nav>
+      <small>MEUS PERFIS</small>
+      <div id="sideprofiles"></div>
+      <div class="sidebottom">
+        <button data-act="theme">◐　Alternar tema</button
+        ><button data-act="account" id="account"></button>
+      </div>
+    </aside>
+    <div class="shell">
+      <header>
+        <button class="profileSelect" data-act="profilesel" id="scope"></button
+        ><span class="spacer"></span
+        ><button class="searchbtn" data-act="search"></button
+        ><button
+          class="iconbtn"
+          data-act="alerts"
+          aria-label="Notificações"
+          id="bell"
+        ></button
+        ><button
+          class="usericon"
+          data-act="account"
+          aria-label="Conta"
+        ></button>
+      </header>
+      <main id="main"></main>
+      <footer class="legal">
+        <a href="/privacidade">Política de Privacidade</a> ·
+        <a href="/exclusao-de-dados">Exclusão de dados</a>
+      </footer>
+    </div>
+    <nav class="bottom" id="bottom"></nav>
+    <dialog id="dlg"></dialog>
+    <dialog
+      id="confirmDlg"
+      class="confirm-dialog"
+      aria-labelledby="confirmTitle"
+    >
+      <form method="dialog">
+        <div class="confirm-mark" aria-hidden="true">!</div>
+        <div>
+          <p class="confirm-eyebrow">Confirmação</p>
+          <h2 id="confirmTitle">Confirmar ação</h2>
+          <p id="confirmMessage" class="confirm-message"></p>
+        </div>
+        <div class="confirm-actions">
+          <button value="cancel" class="btn">Cancelar</button>
+          <button value="confirm" class="btn danger">Excluir</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status"></div>
+    <script src="confirm.js"></script>
+    <script src="insights.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
